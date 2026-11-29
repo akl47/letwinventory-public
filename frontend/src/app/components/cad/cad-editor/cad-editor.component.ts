@@ -19,7 +19,9 @@ import { CadModelService } from '../../../services/cad-model.service';
 import { InventoryService } from '../../../services/inventory.service';
 import { CadTabsService } from '../../../services/cad-tabs.service';
 import { CadClipboardService } from '../../../services/cad-clipboard.service';
-import { buildPartBundle, partFileName, serializeBundle, type ClipboardBundle } from '../../../cad/lib/clipboard';
+import { buildPartBundle, partFileName, sameModel, serializeBundle, type ClipboardBundle } from '../../../cad/lib/clipboard';
+import { applyPasteChoices, buildItemsBundle, pasteBundle, type PasteTarget } from '../../../cad/lib/clipboardItems';
+import { CadPasteConfirmDialogComponent, type PasteConfirmData, type PasteConfirmResult } from '../cad-paste-confirm-dialog/cad-paste-confirm-dialog.component';
 import { CadPartTabsComponent } from '../cad-part-tabs/cad-part-tabs.component';
 import { Part } from '../../../models/part.model';
 import { CadModel, CadCommit, CadBranch, CadCommitDiff, CadWorkflow, CadDefaultView, CadCommitGeometry, PartWithCadSummary } from '../../../models/cad-model.model';
@@ -59,7 +61,7 @@ import {
 import { adoptHostPlanes } from '../../../cad/lib/hostPlanes';
 import { newFeatureId } from '../../../cad/lib/ids';
 import { emptyDocument, createSketch, updateSketchState, deleteSketch, setSketchVisibility, setSketchName, projectTopologyToCandidates } from '../../../cad/lib/document';
-import { sizeOptions as holeSizeOptionsFor, defaultSizeFor as holeDefaultSizeFor, holeSpec, type HoleStandard, type HoleSizeKey } from '../../../cad/lib/holeSpecs';
+import { sizeOptions as holeSizeOptionsFor, defaultSizeFor as holeDefaultSizeFor, holeSpec, isDrillStandard, type HoleStandard, type HoleSizeKey } from '../../../cad/lib/holeSpecs';
 import { removeConstraint, setConstraintValue, setDimensionValue, addPoint, addLine, addCircle, addCircleByPoint, addArc, addArcByPoints, updateTextEntity, updatePictureEntity, updateEquationCurveEntity, rotateTextBox, deletePrimitive, ORIGIN_POINT_ID } from '../../../cad/lib/store';
 import { chainEdgeIds } from '../../../cad/lib/edgeChain';
 import { solveSketch } from '../../../cad/lib/solver';
@@ -3497,7 +3499,7 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
                       data-testid="hole-type-select"
                       aria-label="Hole type"
                       [value]="holeType()"
-                      (change)="holeType.set($any($event.target).value)">
+                      (change)="onHoleTypeChange($any($event.target).value)">
                 <option value="drill">Simple Drill</option>
                 <option value="counterbore">Counterbore</option>
                 <option value="countersink">Countersink</option>
@@ -3515,22 +3517,36 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
                       aria-label="Hole standard"
                       [value]="holeStandard()"
                       (change)="onHoleStandardChange($any($event.target).value)">
-                <option value="iso">ISO metric</option>
-                <option value="ansi">ANSI inch</option>
+                <!-- REQ 1105 — Simple Drill: Metric (free Ø) / Imperial (drill sizes). -->
+                <ng-container *ngIf="holeType() === 'drill'">
+                  <option value="metric" [selected]="holeStandard() === 'metric'">Metric</option>
+                  <option value="imperial" [selected]="holeStandard() === 'imperial'">Imperial</option>
+                </ng-container>
+                <ng-container *ngIf="holeType() !== 'drill'">
+                  <option value="iso" [selected]="holeStandard() === 'iso'">ISO metric</option>
+                  <option value="ansi" [selected]="holeStandard() === 'ansi'">ANSI inch</option>
+                </ng-container>
               </select>
             </div>
 
             <div class="panel-field">
               <div class="field-header">
                 <mat-icon class="field-icon">tag</mat-icon>
-                <span class="field-label">Size</span>
+                <span class="field-label">{{ holeStandard() === 'metric' ? 'Diameter (mm)' : 'Size' }}</span>
               </div>
-              <select class="panel-input"
+              <input *ngIf="holeStandard() === 'metric'"
+                     type="number" min="0.01" step="0.1"
+                     class="panel-input"
+                     data-testid="hole-metric-diameter"
+                     aria-label="Drill diameter (mm)"
+                     [value]="holeSize()"
+                     (input)="holeSize.set($any($event.target).value.trim())" />
+              <select *ngIf="holeStandard() !== 'metric'" class="panel-input"
                       data-testid="hole-size-select"
                       aria-label="Hole size"
                       [value]="holeSize()"
                       (change)="holeSize.set($any($event.target).value)">
-                <option *ngFor="let opt of holeSizeOptions()" [value]="opt.key">{{ opt.label }}</option>
+                <option *ngFor="let opt of holeSizeOptions()" [value]="opt.key" [selected]="opt.key === holeSize()">{{ opt.label }}</option>
               </select>
             </div>
 
@@ -3563,7 +3579,7 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
                 <mat-icon class="field-icon">tune</mat-icon>
                 <span class="field-label">Dimension overrides (mm)</span>
               </div>
-              <label class="hole-override-row">
+              <label class="hole-override-row" *ngIf="holeStandard() !== 'metric'">
                 <span>Drill Ø</span>
                 <input type="number" min="0.01" step="0.1"
                        class="panel-input"
@@ -4334,13 +4350,14 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
             <div class="ctx-anchor" #ctxAnchor
                  [style.left.px]="ctxMenuX()"
                  [style.top.px]="ctxMenuY()"
-                 [matMenuTriggerFor]="featureCtxMenu"></div>
+                 [matMenuTriggerFor]="featureCtxMenu"
+                 [matMenuTriggerRestoreFocus]="false"></div>
             <mat-menu #featureCtxMenu="matMenu">
               <ng-container *ngIf="ctxMenuFeatureId() as fid">
                 <button mat-menu-item data-testid="viewer-ctx-edit" (click)="onTreeAction({ action: 'edit-feature', featureId: fid })">
                   <mat-icon>edit</mat-icon> Edit…
                 </button>
-                <button mat-menu-item data-testid="viewer-ctx-rename" (click)="onTreeAction({ action: 'rename-feature', featureId: fid })">
+                <button mat-menu-item data-testid="viewer-ctx-rename" (click)="partTree()?.beginRenameFeature(fid)">
                   <mat-icon>drive_file_rename_outline</mat-icon> Rename
                 </button>
                 <!-- REQ 610/840: Suppress replaces Hide — hiding a solid
@@ -5144,7 +5161,7 @@ export class CadEditorComponent implements OnInit, OnDestroy {
    * every frontend change ready for browser testing (the sketch-editor's
    * addTextBoxByCorners 'text-NN' string is a separate legacy marker; keep
    * the two in sync). */
-  readonly buildMarker = 'text-477';
+  readonly buildMarker = 'text-478';
 
   // ── Feature-tree sidebar resize / collapse ──────────────────────────────────
   /** Sidebar width in px (drag the divider to change); persisted. */
@@ -5757,7 +5774,8 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     | { action: 'create'; keys: string[] }
     | { action: 'add'; folderId: string; keys: string[] }
     | { action: 'remove'; keys: string[] }
-    | { action: 'rename' | 'delete'; folderId: string }): void {
+    | { action: 'rename'; folderId: string; name?: string }
+    | { action: 'delete'; folderId: string }): void {
     if (this.readonly()) return;
     const tree = this.featureTree();
     const folders = tree.treeFolders ?? [];
@@ -5771,7 +5789,8 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     } else if (a.action === 'remove') {
       next = foldersRemove(folders, a.keys);
     } else if (a.action === 'rename') {
-      const name = window.prompt('Rename folder:', folders.find(f => f.id === a.folderId)?.name ?? '');
+      // Part tree renames inline (REQ 1106) and passes the name; the assembly tree still prompts.
+      const name = a.name ?? window.prompt('Rename folder:', folders.find(f => f.id === a.folderId)?.name ?? '');
       if (name === null) return;
       next = foldersRename(folders, a.folderId, name);
     } else {
@@ -5922,9 +5941,121 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     const r = this.cadClipboard.parse(e.clipboardData?.getData('text/plain') ?? '');
     if (!r) return;
     e.preventDefault();
+    if (r.bundle.scope === 'items') { this.pasteItems(r.bundle, r.warning); return; }
     const name = partFileName(r.bundle).replace(/\.lwcad$/, '');
     const what = r.bundle.scope === 'assembly' ? 'assembly' : 'part';
     if (confirm(`The clipboard holds a copied ${what} (${name}). Create a new ${what} from it?`)) void this.cadClipboard.openPasteDialog(r.bundle);
+  }
+
+  // ── REQ 1100–1103 — copy / paste of sketches and features ────────────────
+
+  /** Bundle of the given tree items (features pull in their sketches). */
+  private _itemsBundle(sketchIds: string[], featureIds: string[]): ClipboardBundle | null {
+    const m = this.model();
+    if (!m) return null;
+    return buildItemsBundle(this.doc(), this.featureTree(), this.equations(), { sketchIds, featureIds }, {
+      origin: location.origin, modelId: m.id, partName: m.part?.name ?? '',
+      partRev: m.displayRevision ?? m.part?.revision ?? '', description: m.part?.description ?? null,
+    }, this.cadClipboard.namingVersion);
+  }
+
+  /** Tree items a copy acts on: the whole selection when the clicked row is
+   * part of it, otherwise just that row. */
+  private copyTreeItems(a: { featureId?: string; sketchId?: string }): void {
+    const inSel = (a.featureId && this.selectedFeatures().has(a.featureId)) || (a.sketchId && this.selectedSketches().has(a.sketchId));
+    const b = inSel
+      ? this._itemsBundle([...this.selectedSketches()], [...this.selectedFeatures()])
+      : this._itemsBundle(a.sketchId ? [a.sketchId] : [], a.featureId ? [a.featureId] : []);
+    if (!b) return;
+    if (this.cadClipboard.copy(b)) this.errors.showSuccess(`${this._itemsSummary(b)} copied`);
+    else this.errors.showError('The browser blocked clipboard access');
+  }
+
+  private _itemsSummary(b: ClipboardBundle): string {
+    const f = b.features?.length ?? 0, s = b.sketches?.length ?? 0;
+    const parts = [f ? `${f} feature${f === 1 ? '' : 's'}` : '', s ? `${s} sketch${s === 1 ? '' : 'es'}` : ''].filter(Boolean);
+    return parts.join(' and ');
+  }
+
+  /** Ctrl+C with tree items selected (outside sketch mode and text fields). */
+  @HostListener('document:copy', ['$event'])
+  onDocumentCopy(e: ClipboardEvent): void {
+    if (this.cadClipboard.copying || this.harnessMode() || this.assemblyMode() || this.activeSketchId()) return;
+    if (this.cadClipboard.isFieldPaste(e) || this.dialog.openDialogs.length || window.getSelection()?.toString()) return;
+    const b = this._itemsBundle([...this.selectedSketches()], [...this.selectedFeatures()]);
+    if (!b) return;
+    e.clipboardData?.setData('text/plain', serializeBundle(b));
+    e.preventDefault();
+    this.errors.showSuccess(`${this._itemsSummary(b)} copied`);
+  }
+
+  /** Context-menu Paste: a menu click carries no paste event, so the clipboard
+   * can only be read where the browser allows it (secure origins). */
+  private pasteFromMenu(): void {
+    const read = navigator.clipboard?.readText?.bind(navigator.clipboard);
+    if (!read) { this.errors.showInfo('Press Ctrl+V to paste'); return; }
+    read().then(text => {
+      const r = this.cadClipboard.parse(text);
+      if (!r || r.bundle.scope !== 'items') { this.errors.showError('Nothing copied'); return; }
+      this.pasteItems(r.bundle, r.warning);
+    }, () => this.errors.showInfo('Press Ctrl+V to paste'));
+  }
+
+  /** The selected datum plane or flat face to paste onto. `undefined` = a
+   * selection that is not a plane. */
+  private _pasteTarget(): PasteTarget | null | undefined {
+    const sel = this.selected();
+    const datums = this.selectedDatums();
+    const id = sel ?? (datums.size === 1 ? `datum:${[...datums][0]}` : null);
+    if (id === null) return null;
+    if (id.startsWith('datum:')) {
+      const plane = this._resolveDatumPlane(id);
+      return plane ? { hostId: id, plane } : undefined;
+    }
+    const plane = this.faceToPlane(id);
+    return plane ? { hostId: `face:${id}`, plane } : undefined;
+  }
+
+  private pasteItems(bundle: ClipboardBundle, warning?: string): void {
+    const m = this.model();
+    if (!m) return;
+    if (this.assemblyMode()) { this.errors.showError('Open a part to paste sketches and features'); return; }
+    if (this.readonly()) { this.errors.showError('Check out the part first'); return; }
+    if (this.activeSketchId()) { this.errors.showError('Exit the sketch to paste'); return; }
+    const same = sameModel(bundle, location.origin, m.id);
+    const target = this._pasteTarget();
+    const first = bundle.sketches?.[0];
+    const onOriginPlane = !!first && /^datum:(xy|yz|xz)_plane$/.test(first.hostId);
+    if (target === undefined || (first && !target && !same && !onOriginPlane)) {
+      this.errors.showError('Select a plane or flat face to paste onto');
+      return;
+    }
+    if (warning) this.errors.showInfo(warning, 8000);
+    const pasted = pasteBundle(this.doc(), this.featureTree(), this.equations(), bundle, { target, sameModel: same });
+    if (!pasted.unresolved.length && !pasted.clashes.length) { this._commitPaste(pasted); return; }
+    this.dialog.open<CadPasteConfirmDialogComponent, PasteConfirmData, PasteConfirmResult>(CadPasteConfirmDialogComponent, {
+      data: { unresolved: pasted.unresolved, clashes: pasted.clashes }, autoFocus: false, width: '640px',
+    }).afterClosed().subscribe(choice => {
+      if (choice) this._commitPaste(applyPasteChoices(pasted, bundle, choice));
+    });
+  }
+
+  /** One edit: the pasted sketches (with snapping candidates for their new
+   * plane), features and equations, then the normal save + regenerate. */
+  private _commitPaste(r: ReturnType<typeof pasteBundle>): void {
+    const topology = this.geometry()?.topology ?? null;
+    const sketches = { ...r.doc.sketches };
+    for (const id of r.newSketchIds) sketches[id] = { ...sketches[id], candidates: projectTopologyToCandidates(sketches[id].plane, topology) };
+    this.doc.set({ ...r.doc, sketches });
+    this.featureTree.set(r.tree);
+    this.equations.set(r.equations);
+    this.selected.set(null);
+    this.selectedDatums.set(new Set());
+    this.selectedSketches.set(new Set(r.newFeatureIds.length ? [] : r.newSketchIds));
+    this.selectedFeatures.set(new Set(r.newFeatureIds));
+    this.save();
+    const n = r.newFeatureIds.length + r.newSketchIds.length;
+    this.errors.showSuccess(`Pasted ${n} item${n === 1 ? '' : 's'}`);
   }
 
   private _downloadBlob(blob: Blob, filename: string): void {
@@ -6579,7 +6710,12 @@ export class CadEditorComponent implements OnInit, OnDestroy {
   holeSizeOptions = computed(() => holeSizeOptionsFor(this.holeStandard()));
   /** Active spec — used by sidebar placeholders so the user sees the
    * spec value as the "what you get if you leave this empty" hint. */
-  holeSpec_ = computed(() => holeSpec(this.holeStandard(), this.holeSize()));
+  holeSpec_ = computed(() => {
+    // A half-typed metric Ø is invalid — fall back to the default so the
+    // placeholders never throw (canCommitHole still rejects it).
+    try { return holeSpec(this.holeStandard(), this.holeSize()); }
+    catch { return holeSpec(this.holeStandard(), holeDefaultSizeFor(this.holeStandard())); }
+  });
   /** Resolved drill diameter for display (override wins over spec).
    * Mirrors the dispatch-time resolution so the placeholder is the
    * actual default value. */
@@ -8435,7 +8571,7 @@ export class CadEditorComponent implements OnInit, OnDestroy {
   private lastSketchWasOver = false;
   private sketchEditorRef = viewChild<CadSketchEditorComponent>('sketchEditor');
   private viewerRef = viewChild<CadViewerComponent>('viewer');
-  private partTree = viewChild<CadFeatureTreePanelComponent>('partTree');
+  protected partTree = viewChild<CadFeatureTreePanelComponent>('partTree');
   @ViewChild('ctxAnchor', { read: MatMenuTrigger }) private ctxMenuTrigger?: MatMenuTrigger;
   @ViewChild('dimCtxAnchor', { read: MatMenuTrigger }) private dimCtxMenuTrigger?: MatMenuTrigger;
 
@@ -9085,6 +9221,17 @@ export class CadEditorComponent implements OnInit, OnDestroy {
         }
       }
     }
+    // REQ 1106 — F2 renames the single selected feature or sketch inline.
+    if (ev.key === 'F2' && !ctrl && !ev.altKey && !ev.shiftKey && this.partMode() && this.activeSketchId() === null) {
+      const feats = this.selectedFeatures(), sketches = this.selectedSketches();
+      const tree = this.partTree();
+      if (tree && feats.size + sketches.size === 1) {
+        ev.preventDefault();
+        if (feats.size === 1) tree.beginRenameFeature([...feats][0]);
+        else tree.beginRenameSketch([...sketches][0]);
+      }
+      return;
+    }
     if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
     // Sketch dimension delete takes priority while one is selected.
     const cid = this.selectedConstraintId();
@@ -9125,6 +9272,13 @@ export class CadEditorComponent implements OnInit, OnDestroy {
   }
 
   undo() {
+    // An edit made within the capture debounce is not a snapshot yet — record
+    // it now, or this undo would step back past the edit before it.
+    if (this.historyTimer !== null) {
+      clearTimeout(this.historyTimer);
+      this.historyTimer = null;
+      this.pushSnapshot({ featureTree: this.featureTree(), doc: this.doc(), equations: this.equations() });
+    }
     if (!this.canUndo()) return;
     this.history.update(h => ({ ...h, index: h.index - 1 }));
     this.applySnapshot(this.history().snapshots[this.history().index]);
@@ -12190,8 +12344,8 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     if (this.readonly()) return;
     if (this.holeSidebar()) { this.cancelHoleSidebar(); return; }
     this.holeType.set('drill');
-    this.holeStandard.set('iso');
-    this.holeSize.set(holeDefaultSizeFor('iso'));
+    this.holeStandard.set('metric');
+    this.holeSize.set(holeDefaultSizeFor('metric'));
     this.holeEndKind.set('throughAll');
     this.holeDepth.set(10);
     this.holeFlipped.set(false);
@@ -12214,6 +12368,14 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     this.vertexPickMode.set(false);
     this.facePickMode.set(false);
     this.holePlacements.set([]);
+  }
+  /** REQ 1105 — Simple Drill uses Metric/Imperial; the other hole types use
+   * the ISO/ANSI screw tables. Swap the standard when crossing over. */
+  onHoleTypeChange(type: 'drill' | 'counterbore' | 'countersink' | 'tapped'): void {
+    this.holeType.set(type);
+    const drillStd = isDrillStandard(this.holeStandard());
+    if (type === 'drill' && !drillStd) this.onHoleStandardChange('metric');
+    else if (type !== 'drill' && drillStd) this.onHoleStandardChange('iso');
   }
   onHoleStandardChange(std: HoleStandard): void {
     this.holeStandard.set(std);
@@ -12302,6 +12464,7 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     if (!this.scopeValid()) return false;
     if (this.holePlacements().length === 0) return false;
     if (this.holeEndKind() === 'blind' && !(this.holeDepth() > 0)) return false;
+    if ((this.holeType() === 'drill') !== isDrillStandard(this.holeStandard())) return false;
     try { holeSpec(this.holeStandard(), this.holeSize()); } catch { return false; }
     return true;
   }
@@ -12341,11 +12504,23 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     this.holeType.set(feature.holeType);
     this.holeStandard.set(feature.standard);
     this.holeSize.set(feature.size);
+    // REQ 1105 — a pre-existing Simple Drill on the ISO/ANSI tables becomes a
+    // Metric drill of the SAME resolved Ø (override or clearance), so the
+    // geometry is unchanged.
+    let legacyDrillDia: number | null = null;
+    if (feature.holeType === 'drill' && !isDrillStandard(feature.standard)) {
+      try {
+        legacyDrillDia = feature.drillDiameterOverride && feature.drillDiameterOverride > 0
+          ? feature.drillDiameterOverride : holeSpec(feature.standard, feature.size).clearanceDrillDiameter;
+      } catch { legacyDrillDia = null; }
+      this.holeStandard.set('metric');
+      this.holeSize.set(String(legacyDrillDia ?? 3) as HoleSizeKey);
+    }
     this.holeEndKind.set(feature.endCondition.kind);
     this.holeDepth.set(feature.endCondition.kind === 'blind' ? feature.endCondition.depth : 10);
     this.holeFlipped.set(feature.flipped === true);
     this.holePlacements.set([...feature.placements]);
-    this.holeDrillDiaOverride.set(feature.drillDiameterOverride ?? null);
+    this.holeDrillDiaOverride.set(legacyDrillDia !== null ? null : feature.drillDiameterOverride ?? null);
     this.holeCboreDiaOverride.set(feature.counterboreDiameterOverride ?? null);
     this.holeCboreDepthOverride.set(feature.counterboreDepthOverride ?? null);
     this.holeCskDiaOverride.set(feature.countersinkDiameterOverride ?? null);
@@ -15425,6 +15600,9 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     // REQ 1040 — a read-only part can still open a sketch or feature to view
     // it: the sketch editor disables its tools, feature panels go inert
     // (cad-view-only host class), and save() refuses to persist.
+    // REQ 1100 — copying never changes the model, so it needs no checkout.
+    if (action.action === 'copy-items') return this.copyTreeItems(action);
+    if (action.action === 'paste-items') return this.pasteFromMenu();
     if (this.readonly()) {
       if (action.action === 'edit-sketch') this.editSketch(action.sketchId);
       if (action.action === 'edit-feature') {
@@ -15441,23 +15619,21 @@ export class CadEditorComponent implements OnInit, OnDestroy {
       case 'delete-feature': return this.deleteFeature(action.featureId);
       case 'toggle-feature-visibility': return this.toggleFeatureVisibility(action.featureId);
       case 'toggle-feature-suppression': return this.toggleFeatureSuppression(action.featureId);
-      case 'rename-feature': return this.renameFeature(action.featureId);
+      case 'rename-feature': return this.renameFeature(action.featureId, action.name);
       case 'edit-sketch': return this.editSketch(action.sketchId);
       case 'delete-sketch': return this.requestDeleteSketch(action.sketchId);
-      case 'rename-sketch': return this.renameSketch(action.sketchId);
+      case 'rename-sketch': return this.renameSketch(action.sketchId, action.name);
       case 'change-sketch-host': return this._beginChangeSketchHost(action.sketchId);
     }
   }
 
-  private renameFeature(featureId: string) {
+  /** REQ 1106 — `name` comes from the tree's inline rename editor. */
+  private renameFeature(featureId: string, name: string) {
     const feature = this.featureTree().features.find(f => f.id === featureId);
     // Every kind except Origin carries `name` (REQ 624) — Origin has no
     // context menu, but guard anyway since this is reachable by id.
-    if (!feature || feature.type === 'origin') return;
-    const current = feature.name ?? '';
-    const next = window.prompt('Rename feature:', current);
-    if (next === null) return;  // user cancelled
-    const trimmed = next.trim();
+    if (!feature || feature.type === 'origin' || this.readonly()) return;
+    const trimmed = name.trim();
     this.featureTree.set(updateFeatureParam<Exclude<Feature, OriginFeature>>(this.featureTree(), featureId, {
       name: trimmed || undefined,  // clearing the name reverts to default label
     }));
@@ -15465,13 +15641,10 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     this.save({ skipRegen: true });
   }
 
-  private renameSketch(sketchId: string) {
+  private renameSketch(sketchId: string, name: string) {
     const sketch = this.doc().sketches[sketchId];
-    if (!sketch) return;
-    const current = sketch.name ?? '';
-    const next = window.prompt('Rename sketch:', current);
-    if (next === null) return;
-    const trimmed = next.trim();
+    if (!sketch || this.readonly()) return;
+    const trimmed = name.trim();
     this.doc.set(setSketchName(this.doc(), sketchId, trimmed));
     // Renaming a sketch is metadata only — no geometry change, skip regen.
     this.save({ skipRegen: true });

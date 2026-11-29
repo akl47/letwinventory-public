@@ -352,3 +352,68 @@ describe('CadFeatureTreePanelComponent — feature folders (REQ 1046)', () => {
     expect(component.inAnyFolder(['f3'])).toBe(false);
   });
 });
+
+describe('CadFeatureTreePanelComponent — inline rename (REQ 1106)', () => {
+  let fixture: ComponentFixture<CadFeatureTreePanelComponent>;
+  let component: CadFeatureTreePanelComponent;
+  let actions: unknown[];
+  const features = [
+    { id: 'f0', type: 'origin', createdAt: 0 },
+    { id: 'f1', type: 'datumPlane', name: 'P1', createdAt: 1 },
+  ];
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [CadFeatureTreePanelComponent], providers: [provideNoopAnimations()] });
+    fixture = TestBed.createComponent(CadFeatureTreePanelComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('features', features);
+    actions = [];
+    component.actionRequested.subscribe(a => actions.push(a));
+    fixture.detectChanges();
+  });
+
+  const input = () => fixture.nativeElement.querySelector('[data-testid="tree-rename-input"]') as HTMLInputElement | null;
+  function key(k: string) { input()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); }
+
+  it('swaps the row label for a pre-filled input', () => {
+    expect(component.beginRenameFeature('f1')).toBe(true);
+    fixture.detectChanges();
+    expect(input()).not.toBeNull();
+    expect(input()!.value).toBe('P1');
+  });
+
+  it('Enter commits the typed name', () => {
+    component.beginRenameFeature('f1');
+    fixture.detectChanges();
+    input()!.value = 'Mid plane';
+    input()!.dispatchEvent(new Event('input'));
+    key('Enter');
+    fixture.detectChanges();
+    expect(actions).toEqual([{ action: 'rename-feature', featureId: 'f1', name: 'Mid plane' }]);
+    expect(input()).toBeNull();
+  });
+
+  it('Escape cancels without emitting', () => {
+    component.beginRenameFeature('f1');
+    fixture.detectChanges();
+    input()!.value = 'Nope';
+    input()!.dispatchEvent(new Event('input'));
+    key('Escape');
+    fixture.detectChanges();
+    expect(actions).toEqual([]);
+    expect(input()).toBeNull();
+  });
+
+  it('an unchanged value is a no-op', () => {
+    component.beginRenameFeature('f1');
+    fixture.detectChanges();
+    key('Enter');
+    expect(actions).toEqual([]);
+  });
+
+  it('does not start on Origin or in readonly mode', () => {
+    expect(component.beginRenameFeature('f0')).toBe(false);
+    fixture.componentRef.setInput('readonly', true);
+    expect(component.beginRenameFeature('f1')).toBe(false);
+  });
+});

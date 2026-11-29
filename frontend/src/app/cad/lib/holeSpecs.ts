@@ -16,7 +16,10 @@
 // clearance. Thread pitch is the standard coarse-thread pitch (mm)
 // or TPI → mm conversion for inch.
 
-export type HoleStandard = 'iso' | 'ansi';
+/** iso / ansi = screw tables (all hole types). imperial / metric = Simple
+ * Drill only (REQ 1105): imperial = the twist-drill table, metric = a free
+ * Ø in mm carried in the size key itself (e.g. '3.3'). */
+export type HoleStandard = 'iso' | 'ansi' | 'imperial' | 'metric';
 
 export interface HoleSpec {
   /** Display label, e.g. "M4" or "1/4". */
@@ -66,25 +69,90 @@ const ANSI_TABLE: Record<string, HoleSpec> = {
   I1_2: { label: '1/2',  clearanceDrillDiameter: 13.49, tapDrillDiameter: 10.72, counterboreDiameter: 22.23, counterboreDepth: 12.70, countersinkDiameter: 22.23, countersinkAngleDeg: 82, threadPitch: 1.954, threadMajorDiameter: 12.7 },
 };
 
+/** REQ 1105 — imperial twist-drill sizes (inches → mm). Simple Drill only; the
+ * counterbore/countersink/thread fields just echo the drill Ø. KEEP IN SYNC
+ * with backend/services/holeSpecs.js. */
+const NUMBER_DRILLS_IN = [
+  0.2280, 0.2210, 0.2130, 0.2090, 0.2055, 0.2040, 0.2010, 0.1990, 0.1960, 0.1935,
+  0.1910, 0.1890, 0.1850, 0.1820, 0.1800, 0.1770, 0.1730, 0.1695, 0.1660, 0.1610,
+  0.1590, 0.1570, 0.1540, 0.1520, 0.1495, 0.1470, 0.1440, 0.1405, 0.1360, 0.1285,
+  0.1200, 0.1160, 0.1130, 0.1110, 0.1100, 0.1065, 0.1040, 0.1015, 0.0995, 0.0980,
+  0.0960, 0.0935, 0.0890, 0.0860, 0.0820, 0.0810, 0.0785, 0.0760, 0.0730, 0.0700,
+  0.0670, 0.0635, 0.0595, 0.0550, 0.0520, 0.0465, 0.0430, 0.0420, 0.0410, 0.0400,
+  0.0390, 0.0380, 0.0370, 0.0360, 0.0350, 0.0330, 0.0320, 0.0310, 0.0292, 0.0280,
+  0.0260, 0.0250, 0.0240, 0.0225, 0.0210, 0.0200, 0.0180, 0.0160, 0.0145, 0.0135,
+];  // index 0 = #1 … index 79 = #80
+const LETTER_DRILLS_IN: Record<string, number> = {
+  A: 0.234, B: 0.238, C: 0.242, D: 0.246, E: 0.250, F: 0.257, G: 0.261, H: 0.266, I: 0.272,
+  J: 0.277, K: 0.281, L: 0.290, M: 0.295, N: 0.302, O: 0.316, P: 0.323, Q: 0.332, R: 0.339,
+  S: 0.348, T: 0.358, U: 0.368, V: 0.377, W: 0.386, X: 0.397, Y: 0.404, Z: 0.413,
+};
+
+function drillSpec(label: string, mm: number): HoleSpec {
+  const d = Math.round(mm * 1e4) / 1e4;
+  return { label, clearanceDrillDiameter: d, tapDrillDiameter: d, counterboreDiameter: d, counterboreDepth: 0,
+    countersinkDiameter: d, countersinkAngleDeg: 82, threadPitch: 0, threadMajorDiameter: d };
+}
+const DRILL_TABLE: Record<string, HoleSpec> = {};
+const DRILL_INCHES: Record<string, number> = {};
+function addDrill(key: string, label: string, inches: number): void {
+  DRILL_TABLE[key] = drillSpec(label, inches * 25.4);
+  DRILL_INCHES[key] = inches;
+}
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+for (let n = 1; n <= 64; n++) {
+  const g = gcd(n, 64), num = n / g, den = 64 / g;
+  addDrill(`F${num}_${den}`, den === 1 ? `${num}"` : `${num}/${den}"`, n / 64);
+}
+for (let n = 80; n >= 1; n--) addDrill(`D${n}`, `#${n}`, NUMBER_DRILLS_IN[n - 1]);
+for (const [l, inches] of Object.entries(LETTER_DRILLS_IN)) addDrill(`L_${l}`, l, inches);
+
 /** Display order for size dropdowns — smallest first. */
 export const ISO_SIZE_KEYS = ['M2', 'M2_5', 'M3', 'M4', 'M5', 'M6', 'M8', 'M10', 'M12'] as const;
 export const ANSI_SIZE_KEYS = ['N4', 'N6', 'N8', 'N10', 'I1_4', 'I5_16', 'I3_8', 'I7_16', 'I1_2'] as const;
 
+/** Fractional, number and letter drills in one list by decimal size
+ * (stable sort: on a tie, e.g. 1/4" = E, the fraction comes first). */
+export const DRILL_SIZE_KEYS = (Object.keys(DRILL_TABLE) as DrillSizeKey[])
+  .sort((a, b) => DRILL_INCHES[a] - DRILL_INCHES[b]);
+
 export type IsoSizeKey = typeof ISO_SIZE_KEYS[number];
 export type AnsiSizeKey = typeof ANSI_SIZE_KEYS[number];
-export type HoleSizeKey = IsoSizeKey | AnsiSizeKey;
+export type DrillSizeKey = `F${number}_${number}` | `D${number}` | `L_${string}`;
+/** Metric simple drill: the Ø in mm as a string. */
+export type MetricDrillKey = `${number}`;
+export type HoleSizeKey = IsoSizeKey | AnsiSizeKey | DrillSizeKey | MetricDrillKey;
+
+const TABLES: Record<Exclude<HoleStandard, 'metric'>, Record<string, HoleSpec>> = { iso: ISO_TABLE, ansi: ANSI_TABLE, imperial: DRILL_TABLE };
+
+/** True for the Simple-Drill-only standards. */
+export function isDrillStandard(standard: HoleStandard): boolean {
+  return standard === 'imperial' || standard === 'metric';
+}
 
 /** Look up a spec by (standard, sizeKey). Throws if the key is wrong
  * for the chosen standard — callers should always pair them. */
 export function holeSpec(standard: HoleStandard, sizeKey: HoleSizeKey): HoleSpec {
-  const table = standard === 'iso' ? ISO_TABLE : ANSI_TABLE;
-  const spec = table[sizeKey];
+  if (standard === 'metric') {
+    const mm = Number(sizeKey);
+    if (String(sizeKey).trim() !== '' && Number.isFinite(mm) && mm > 0) return drillSpec(`Ø${mm} mm`, mm);
+    throw new Error(`Unknown hole size '${sizeKey}' for standard 'metric'.`);
+  }
+  const spec = TABLES[standard]?.[sizeKey];
   if (!spec) throw new Error(`Unknown hole size '${sizeKey}' for standard '${standard}'.`);
   return spec;
 }
 
-/** Ordered list of (key, label) tuples for rendering a size dropdown. */
+/** Ordered list of (key, label) tuples for rendering a size dropdown. Drill
+ * sizes also show their decimal inch size. */
 export function sizeOptions(standard: HoleStandard): Array<{ key: HoleSizeKey; label: string }> {
+  if (standard === 'metric') return [];
+  if (standard === 'imperial') {
+    return DRILL_SIZE_KEYS.map(k => ({
+      key: k,
+      label: `${DRILL_TABLE[k].label} (${DRILL_INCHES[k].toFixed(4).replace(/^0/, '')}")`,
+    }));
+  }
   const keys = standard === 'iso' ? ISO_SIZE_KEYS : ANSI_SIZE_KEYS;
   return keys.map(k => ({ key: k as HoleSizeKey, label: holeSpec(standard, k as HoleSizeKey).label }));
 }
@@ -92,5 +160,5 @@ export function sizeOptions(standard: HoleStandard): Array<{ key: HoleSizeKey; l
 /** First valid size when the standard switches, so the dropdown never
  * lands on an invalid value mid-switch. */
 export function defaultSizeFor(standard: HoleStandard): HoleSizeKey {
-  return standard === 'iso' ? 'M3' : 'I1_4';
+  return ({ iso: 'M3', ansi: 'I1_4', imperial: 'F1_4', metric: '3' } as const)[standard];
 }

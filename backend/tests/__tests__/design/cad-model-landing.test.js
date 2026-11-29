@@ -67,4 +67,23 @@ describe('CAD landing endpoint (parts-with-cad)', () => {
     expect(row.part.name).toBe('Widget A');
     expect(row.part.revision).toBeDefined();
   });
+
+  // The landing page lists every model; per-row lineage walks + tag queries made
+  // it take seconds with ~1000 models (flaky E2E). Query count must not scale.
+  it('resolves lineages and tags in batched queries, not per row', async () => {
+    const auth = await authenticatedRequest();
+    for (let i = 0; i < 3; i++) await createDraft(auth, (await createTestPart()).id);
+    const findByPk = jest.spyOn(db.Part, 'findByPk');
+    const refFindAll = jest.spyOn(db.VcsRef, 'findAll');
+    try {
+      const res = await auth.get('/api/design/cad-model/parts-with-cad');
+      expect(res.status).toBe(200);
+      expect(res.body.length).toBe(3);
+      expect(findByPk).not.toHaveBeenCalled();
+      expect(refFindAll).toHaveBeenCalledTimes(1);
+    } finally {
+      findByPk.mockRestore();
+      refFindAll.mockRestore();
+    }
+  });
 });

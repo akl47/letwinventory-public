@@ -186,10 +186,25 @@ test('feature rename persists in the tree', async ({ page }) => {
   await openEditor(page, PART_ID);
   const bossRow = page.locator('[data-testid="feature-tree-row"]').nth(1);
   await bossRow.click({ button: 'right' });
-  // Rename prompts via window.prompt — answer the native dialog.
-  page.once('dialog', (d) => d.accept('Base Block'));
+  // REQ 1106 — Rename edits the row label inline (no native prompt).
   await page.locator('[data-testid="ctx-rename-feature"]').click();
+  const input = page.locator('[data-testid="tree-rename-input"]');
+  await expect(input).toBeFocused();
+  await input.fill('Base Block');
+  await input.press('Enter');
   await expect(page.locator('[data-testid="feature-tree-row"]').nth(1)).toContainText('Base Block', { timeout: 10_000 });
+});
+
+test('F2 renames the selected feature inline (REQ 1106)', async ({ page }) => {
+  await openEditor(page, PART_ID);
+  const bossRow = page.locator('[data-testid="feature-tree-row"]').nth(1);
+  await bossRow.click();
+  await page.keyboard.press('F2');
+  const input = page.locator('[data-testid="tree-rename-input"]');
+  await expect(input).toBeFocused();
+  await input.fill('Boss F2');
+  await input.press('Enter');
+  await expect(page.locator('[data-testid="feature-tree-row"]').nth(1)).toContainText('Boss F2', { timeout: 10_000 });
 });
 
 test('feature delete removes the row and its geometry contribution', async ({ page }) => {

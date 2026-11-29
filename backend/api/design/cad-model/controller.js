@@ -319,8 +319,15 @@ module.exports = {
     try {
       // One working copy per part now. Revision identity is the Part's revision;
       // released revisions are write-once VCS tags on the part's repo.
+      //
+      // Batched (no per-row queries): this lists EVERY model, and the old
+      // per-row lineage walk + tag query took seconds at ~1000 models. Skip the
+      // large document columns, resolve each lineage root in memory from one
+      // Parts query (same walk as repoForModel / repoForAssembly), and load all
+      // CAD/assembly tags in one query.
       const rows = await db.DesignCADModel.findAll({
         where: { activeFlag: true },
+        attributes: { exclude: ['featureTree', 'sketchDoc', 'equations', 'defaultView'] },
         order: [['updatedAt', 'DESC']],
         include: [{
           model: db.Part, as: 'part', attributes: ['id', 'name', 'revision', 'description', 'imageFileID', 'commonPart'],
@@ -328,10 +335,32 @@ module.exports = {
           include: [{ model: db.Project, as: 'projects', attributes: ['id'], through: { attributes: [] } }],
         }],
       });
+      const prevOf = new Map((await db.Part.findAll({ attributes: ['id', 'previousRevisionID'], raw: true }))
+        .map((p) => [p.id, p.previousRevisionID]));
+      const lineageRoot = (partID) => {
+        if (!prevOf.has(partID)) return partID;
+        let id = partID;
+        const seen = new Set();
+        while (prevOf.get(id) && !seen.has(id) && prevOf.has(prevOf.get(id))) {
+          seen.add(id);
+          id = prevOf.get(id);
+        }
+        return id;
+      };
+      const tagsByRepo = new Map();
+      for (const t of await db.VcsRef.findAll({
+        where: { kind: 'tag', repoType: ['cad', 'assembly'] },
+        attributes: ['repoType', 'repoId', 'name'],
+        order: [['name', 'ASC']],
+        raw: true,
+      })) {
+        const key = `${t.repoType}:${t.repoId}`;
+        if (!tagsByRepo.has(key)) tagsByRepo.set(key, []);
+        tagsByRepo.get(key).push(t);
+      }
       const out = [];
       for (const m of rows) {
-        const repo = await bindingFor(m).repoFor(m);
-        const tags = await vcsService.listRefs(repo, 'tag');
+        const tags = tagsByRepo.get(`${m.isAssembly ? 'assembly' : 'cad'}:${lineageRoot(m.partID)}`) || [];
         const partRev = m.part ? m.part.revision : null;
         // Display revision = the same VCS-derived revision the editor shows: on
         // `main` the highest released numeric; on a draft branch the next number

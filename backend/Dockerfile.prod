@@ -25,7 +25,7 @@ COPY backend/package.json .
 RUN npm install --production
 
 # Install bcrypt with proper build flags
-RUN npm install bcrypt
+RUN npm install --omit=dev bcrypt
 
 # Bundle app source
 COPY backend .
@@ -33,7 +33,7 @@ COPY backend .
 # Copy built frontend files from frontend-build stage
 COPY --from=frontend-build /app/dist/frontend-app/browser ./public
 
-RUN npm install pg pg-hstore sequelize 
+RUN npm install --omit=dev pg pg-hstore sequelize
 RUN npm install -g sequelize-cli
 
 # Exports
