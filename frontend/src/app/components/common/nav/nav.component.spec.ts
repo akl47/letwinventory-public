@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { provideAnimationsAsync } from '@angular/platform-browser/animations/async';
 import { provideRouter, Router } from '@angular/router';
 import { DOCUMENT } from '@angular/common';
@@ -9,6 +9,7 @@ import { vi } from 'vitest';
 import { NavComponent } from './nav.component';
 import { AuthService } from '../../../services/auth.service';
 import { TaskViewPreferencesService } from '../../../services/task-view-preferences.service';
+import { TaskService } from '../../../services/task.service';
 
 describe('NavComponent', () => {
   let component: NavComponent;
@@ -197,6 +198,73 @@ describe('NavComponent', () => {
       vi.spyOn(router, 'url', 'get').mockReturnValue('/parts/12/edit');
       expect(component.isGroupActive('inventory' as any)).toBe(true);
       expect(component.isGroupActive('design' as any)).toBe(false);
+    });
+  });
+
+  // REQ 1107 — right-click the Tasks rail item to quick-create a task.
+  describe('quick-create task (REQ 1107)', () => {
+    let http: HttpTestingController;
+    const lists = [{ id: 3, name: 'Inbox' }, { id: 7, name: 'Shop' }];
+    const rightClick = () => {
+      const ev = new MouseEvent('contextmenu', { clientX: 10, clientY: 50 });
+      vi.spyOn(ev, 'preventDefault');
+      component.onTasksContextMenu(ev);
+      return ev;
+    };
+
+    beforeEach(() => {
+      http = TestBed.inject(HttpTestingController);
+      try { localStorage.removeItem('quickTaskListID'); } catch { /* ignore */ }
+    });
+
+    it('opens the popover and loads task lists when the user can write tasks', () => {
+      vi.spyOn(authService, 'hasPermission').mockReturnValue(true);
+      const ev = rightClick();
+      expect(ev.preventDefault).toHaveBeenCalled();
+      expect((component as any).quickTask()).not.toBeNull();
+      http.expectOne(r => r.method === 'GET' && r.url.endsWith('/planning/tasklist')).flush(lists);
+      expect((component as any).quickTaskLists().length).toBe(2);
+      expect((component as any).quickTaskListID()).toBe(3);
+    });
+
+    it('defaults to the last used list', () => {
+      localStorage.setItem('quickTaskListID', '7');
+      vi.spyOn(authService, 'hasPermission').mockReturnValue(true);
+      rightClick();
+      http.expectOne(r => r.url.endsWith('/planning/tasklist')).flush(lists);
+      expect((component as any).quickTaskListID()).toBe(7);
+    });
+
+    it('creates the task in the chosen list and closes', () => {
+      vi.spyOn(authService, 'hasPermission').mockReturnValue(true);
+      const refresh = vi.spyOn(TestBed.inject(TaskService), 'triggerRefresh');
+      rightClick();
+      http.expectOne(r => r.url.endsWith('/planning/tasklist')).flush(lists);
+      (component as any).quickTaskName.set('  Order bolts ');
+      (component as any).quickTaskListID.set(7);
+      component.createQuickTask();
+      const req = http.expectOne(r => r.method === 'POST' && r.url.endsWith('/planning/task'));
+      expect(req.request.body).toEqual({ name: 'Order bolts', taskListID: 7, activeFlag: true });
+      req.flush({ id: 1 });
+      expect((component as any).quickTask()).toBeNull();
+      expect(refresh).toHaveBeenCalled();
+      expect(localStorage.getItem('quickTaskListID')).toBe('7');
+    });
+
+    it('does nothing with an empty name', () => {
+      vi.spyOn(authService, 'hasPermission').mockReturnValue(true);
+      rightClick();
+      http.expectOne(r => r.url.endsWith('/planning/tasklist')).flush(lists);
+      (component as any).quickTaskName.set('   ');
+      component.createQuickTask();
+      http.expectNone(r => r.method === 'POST');
+    });
+
+    it('falls through to the native menu without tasks.write', () => {
+      vi.spyOn(authService, 'hasPermission').mockReturnValue(false);
+      const ev = rightClick();
+      expect(ev.preventDefault).not.toHaveBeenCalled();
+      expect((component as any).quickTask()).toBeNull();
     });
   });
 });

@@ -22,7 +22,8 @@
                 @if (isAuthenticated()) {
                 @if (hasTasksAccess()) {
                 <!-- Tasks - direct link -->
-                <a class="rail-item" routerLink="/tasks" routerLinkActive="active" (click)="navigateToTasks($event)">
+                <a class="rail-item" routerLink="/tasks" routerLinkActive="active" (click)="navigateToTasks($event)"
+                   (contextmenu)="onTasksContextMenu($event)" data-testid="nav-tasks">
                     <div class="rail-icon-container">
                         <mat-icon>task</mat-icon>
                     </div>
@@ -232,3 +233,31 @@
         </main>
     </mat-sidenav-content>
 </mat-sidenav-container>
+
+<!-- REQ 1107 — quick-create task popover (right-click the Tasks rail item). -->
+@if (quickTask(); as pos) {
+<div class="quick-task-popover" data-testid="quick-task-popover"
+     [style.left.px]="pos.x" [style.top.px]="pos.y"
+     (keydown.escape)="closeQuickTask()">
+    <div class="quick-task-title">New task</div>
+    <input class="quick-task-input" data-testid="quick-task-name" placeholder="Task name"
+           [value]="quickTaskName()"
+           (input)="quickTaskName.set($any($event.target).value)"
+           (keydown.enter)="createQuickTask()" />
+    <select class="quick-task-input" data-testid="quick-task-list" aria-label="Task list"
+            (change)="quickTaskListID.set(+$any($event.target).value)">
+        @for (l of quickTaskLists(); track l.id) {
+        <option [value]="l.id" [selected]="l.id === quickTaskListID()">{{ l.name }}</option>
+        }
+    </select>
+    @if (quickTaskError()) {
+    <div class="quick-task-error">{{ quickTaskError() }}</div>
+    }
+    <div class="quick-task-actions">
+        <button mat-button (click)="closeQuickTask()">Cancel</button>
+        <button mat-flat-button data-testid="quick-task-create"
+                [disabled]="!quickTaskName().trim() || quickTaskListID() === null || quickTaskSaving()"
+                (click)="createQuickTask()">Create</button>
+    </div>
+</div>
+}

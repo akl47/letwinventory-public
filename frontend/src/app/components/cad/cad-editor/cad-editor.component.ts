@@ -61,7 +61,7 @@ import {
 import { adoptHostPlanes } from '../../../cad/lib/hostPlanes';
 import { newFeatureId } from '../../../cad/lib/ids';
 import { emptyDocument, createSketch, updateSketchState, deleteSketch, setSketchVisibility, setSketchName, projectTopologyToCandidates } from '../../../cad/lib/document';
-import { sizeOptions as holeSizeOptionsFor, defaultSizeFor as holeDefaultSizeFor, holeSpec, type HoleStandard, type HoleSizeKey } from '../../../cad/lib/holeSpecs';
+import { sizeOptions as holeSizeOptionsFor, defaultSizeFor as holeDefaultSizeFor, holeSpec, isDrillStandard, type HoleStandard, type HoleSizeKey } from '../../../cad/lib/holeSpecs';
 import { removeConstraint, setConstraintValue, setDimensionValue, addPoint, addLine, addCircle, addCircleByPoint, addArc, addArcByPoints, updateTextEntity, updatePictureEntity, updateEquationCurveEntity, rotateTextBox, deletePrimitive, ORIGIN_POINT_ID } from '../../../cad/lib/store';
 import { chainEdgeIds } from '../../../cad/lib/edgeChain';
 import { solveSketch } from '../../../cad/lib/solver';
@@ -3499,7 +3499,7 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
                       data-testid="hole-type-select"
                       aria-label="Hole type"
                       [value]="holeType()"
-                      (change)="holeType.set($any($event.target).value)">
+                      (change)="onHoleTypeChange($any($event.target).value)">
                 <option value="drill">Simple Drill</option>
                 <option value="counterbore">Counterbore</option>
                 <option value="countersink">Countersink</option>
@@ -3517,22 +3517,36 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
                       aria-label="Hole standard"
                       [value]="holeStandard()"
                       (change)="onHoleStandardChange($any($event.target).value)">
-                <option value="iso">ISO metric</option>
-                <option value="ansi">ANSI inch</option>
+                <!-- REQ 1105 — Simple Drill: Metric (free Ø) / Imperial (drill sizes). -->
+                <ng-container *ngIf="holeType() === 'drill'">
+                  <option value="metric" [selected]="holeStandard() === 'metric'">Metric</option>
+                  <option value="imperial" [selected]="holeStandard() === 'imperial'">Imperial</option>
+                </ng-container>
+                <ng-container *ngIf="holeType() !== 'drill'">
+                  <option value="iso" [selected]="holeStandard() === 'iso'">ISO metric</option>
+                  <option value="ansi" [selected]="holeStandard() === 'ansi'">ANSI inch</option>
+                </ng-container>
               </select>
             </div>
 
             <div class="panel-field">
               <div class="field-header">
                 <mat-icon class="field-icon">tag</mat-icon>
-                <span class="field-label">Size</span>
+                <span class="field-label">{{ holeStandard() === 'metric' ? 'Diameter (mm)' : 'Size' }}</span>
               </div>
-              <select class="panel-input"
+              <input *ngIf="holeStandard() === 'metric'"
+                     type="number" min="0.01" step="0.1"
+                     class="panel-input"
+                     data-testid="hole-metric-diameter"
+                     aria-label="Drill diameter (mm)"
+                     [value]="holeSize()"
+                     (input)="holeSize.set($any($event.target).value.trim())" />
+              <select *ngIf="holeStandard() !== 'metric'" class="panel-input"
                       data-testid="hole-size-select"
                       aria-label="Hole size"
                       [value]="holeSize()"
                       (change)="holeSize.set($any($event.target).value)">
-                <option *ngFor="let opt of holeSizeOptions()" [value]="opt.key">{{ opt.label }}</option>
+                <option *ngFor="let opt of holeSizeOptions()" [value]="opt.key" [selected]="opt.key === holeSize()">{{ opt.label }}</option>
               </select>
             </div>
 
@@ -3565,7 +3579,7 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
                 <mat-icon class="field-icon">tune</mat-icon>
                 <span class="field-label">Dimension overrides (mm)</span>
               </div>
-              <label class="hole-override-row">
+              <label class="hole-override-row" *ngIf="holeStandard() !== 'metric'">
                 <span>Drill Ø</span>
                 <input type="number" min="0.01" step="0.1"
                        class="panel-input"
@@ -4336,13 +4350,14 @@ const EMPTY_GEOMETRY: ModelGeometry = { datums: [], faces: [], topology: { verti
             <div class="ctx-anchor" #ctxAnchor
                  [style.left.px]="ctxMenuX()"
                  [style.top.px]="ctxMenuY()"
-                 [matMenuTriggerFor]="featureCtxMenu"></div>
+                 [matMenuTriggerFor]="featureCtxMenu"
+                 [matMenuTriggerRestoreFocus]="false"></div>
             <mat-menu #featureCtxMenu="matMenu">
               <ng-container *ngIf="ctxMenuFeatureId() as fid">
                 <button mat-menu-item data-testid="viewer-ctx-edit" (click)="onTreeAction({ action: 'edit-feature', featureId: fid })">
                   <mat-icon>edit</mat-icon> Edit…
                 </button>
-                <button mat-menu-item data-testid="viewer-ctx-rename" (click)="onTreeAction({ action: 'rename-feature', featureId: fid })">
+                <button mat-menu-item data-testid="viewer-ctx-rename" (click)="partTree()?.beginRenameFeature(fid)">
                   <mat-icon>drive_file_rename_outline</mat-icon> Rename
                 </button>
                 <!-- REQ 610/840: Suppress replaces Hide — hiding a solid
@@ -5146,7 +5161,7 @@ export class CadEditorComponent implements OnInit, OnDestroy {
    * every frontend change ready for browser testing (the sketch-editor's
    * addTextBoxByCorners 'text-NN' string is a separate legacy marker; keep
    * the two in sync). */
-  readonly buildMarker = 'text-477';
+  readonly buildMarker = 'text-478';
 
   // ── Feature-tree sidebar resize / collapse ──────────────────────────────────
   /** Sidebar width in px (drag the divider to change); persisted. */
@@ -5759,7 +5774,8 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     | { action: 'create'; keys: string[] }
     | { action: 'add'; folderId: string; keys: string[] }
     | { action: 'remove'; keys: string[] }
-    | { action: 'rename' | 'delete'; folderId: string }): void {
+    | { action: 'rename'; folderId: string; name?: string }
+    | { action: 'delete'; folderId: string }): void {
     if (this.readonly()) return;
     const tree = this.featureTree();
     const folders = tree.treeFolders ?? [];
@@ -5773,7 +5789,8 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     } else if (a.action === 'remove') {
       next = foldersRemove(folders, a.keys);
     } else if (a.action === 'rename') {
-      const name = window.prompt('Rename folder:', folders.find(f => f.id === a.folderId)?.name ?? '');
+      // Part tree renames inline (REQ 1106) and passes the name; the assembly tree still prompts.
+      const name = a.name ?? window.prompt('Rename folder:', folders.find(f => f.id === a.folderId)?.name ?? '');
       if (name === null) return;
       next = foldersRename(folders, a.folderId, name);
     } else {
@@ -6693,7 +6710,12 @@ export class CadEditorComponent implements OnInit, OnDestroy {
   holeSizeOptions = computed(() => holeSizeOptionsFor(this.holeStandard()));
   /** Active spec — used by sidebar placeholders so the user sees the
    * spec value as the "what you get if you leave this empty" hint. */
-  holeSpec_ = computed(() => holeSpec(this.holeStandard(), this.holeSize()));
+  holeSpec_ = computed(() => {
+    // A half-typed metric Ø is invalid — fall back to the default so the
+    // placeholders never throw (canCommitHole still rejects it).
+    try { return holeSpec(this.holeStandard(), this.holeSize()); }
+    catch { return holeSpec(this.holeStandard(), holeDefaultSizeFor(this.holeStandard())); }
+  });
   /** Resolved drill diameter for display (override wins over spec).
    * Mirrors the dispatch-time resolution so the placeholder is the
    * actual default value. */
@@ -8549,7 +8571,7 @@ export class CadEditorComponent implements OnInit, OnDestroy {
   private lastSketchWasOver = false;
   private sketchEditorRef = viewChild<CadSketchEditorComponent>('sketchEditor');
   private viewerRef = viewChild<CadViewerComponent>('viewer');
-  private partTree = viewChild<CadFeatureTreePanelComponent>('partTree');
+  protected partTree = viewChild<CadFeatureTreePanelComponent>('partTree');
   @ViewChild('ctxAnchor', { read: MatMenuTrigger }) private ctxMenuTrigger?: MatMenuTrigger;
   @ViewChild('dimCtxAnchor', { read: MatMenuTrigger }) private dimCtxMenuTrigger?: MatMenuTrigger;
 
@@ -9198,6 +9220,17 @@ export class CadEditorComponent implements OnInit, OnDestroy {
           return;
         }
       }
+    }
+    // REQ 1106 — F2 renames the single selected feature or sketch inline.
+    if (ev.key === 'F2' && !ctrl && !ev.altKey && !ev.shiftKey && this.partMode() && this.activeSketchId() === null) {
+      const feats = this.selectedFeatures(), sketches = this.selectedSketches();
+      const tree = this.partTree();
+      if (tree && feats.size + sketches.size === 1) {
+        ev.preventDefault();
+        if (feats.size === 1) tree.beginRenameFeature([...feats][0]);
+        else tree.beginRenameSketch([...sketches][0]);
+      }
+      return;
     }
     if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
     // Sketch dimension delete takes priority while one is selected.
@@ -12311,8 +12344,8 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     if (this.readonly()) return;
     if (this.holeSidebar()) { this.cancelHoleSidebar(); return; }
     this.holeType.set('drill');
-    this.holeStandard.set('iso');
-    this.holeSize.set(holeDefaultSizeFor('iso'));
+    this.holeStandard.set('metric');
+    this.holeSize.set(holeDefaultSizeFor('metric'));
     this.holeEndKind.set('throughAll');
     this.holeDepth.set(10);
     this.holeFlipped.set(false);
@@ -12335,6 +12368,14 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     this.vertexPickMode.set(false);
     this.facePickMode.set(false);
     this.holePlacements.set([]);
+  }
+  /** REQ 1105 — Simple Drill uses Metric/Imperial; the other hole types use
+   * the ISO/ANSI screw tables. Swap the standard when crossing over. */
+  onHoleTypeChange(type: 'drill' | 'counterbore' | 'countersink' | 'tapped'): void {
+    this.holeType.set(type);
+    const drillStd = isDrillStandard(this.holeStandard());
+    if (type === 'drill' && !drillStd) this.onHoleStandardChange('metric');
+    else if (type !== 'drill' && drillStd) this.onHoleStandardChange('iso');
   }
   onHoleStandardChange(std: HoleStandard): void {
     this.holeStandard.set(std);
@@ -12423,6 +12464,7 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     if (!this.scopeValid()) return false;
     if (this.holePlacements().length === 0) return false;
     if (this.holeEndKind() === 'blind' && !(this.holeDepth() > 0)) return false;
+    if ((this.holeType() === 'drill') !== isDrillStandard(this.holeStandard())) return false;
     try { holeSpec(this.holeStandard(), this.holeSize()); } catch { return false; }
     return true;
   }
@@ -12462,11 +12504,23 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     this.holeType.set(feature.holeType);
     this.holeStandard.set(feature.standard);
     this.holeSize.set(feature.size);
+    // REQ 1105 — a pre-existing Simple Drill on the ISO/ANSI tables becomes a
+    // Metric drill of the SAME resolved Ø (override or clearance), so the
+    // geometry is unchanged.
+    let legacyDrillDia: number | null = null;
+    if (feature.holeType === 'drill' && !isDrillStandard(feature.standard)) {
+      try {
+        legacyDrillDia = feature.drillDiameterOverride && feature.drillDiameterOverride > 0
+          ? feature.drillDiameterOverride : holeSpec(feature.standard, feature.size).clearanceDrillDiameter;
+      } catch { legacyDrillDia = null; }
+      this.holeStandard.set('metric');
+      this.holeSize.set(String(legacyDrillDia ?? 3) as HoleSizeKey);
+    }
     this.holeEndKind.set(feature.endCondition.kind);
     this.holeDepth.set(feature.endCondition.kind === 'blind' ? feature.endCondition.depth : 10);
     this.holeFlipped.set(feature.flipped === true);
     this.holePlacements.set([...feature.placements]);
-    this.holeDrillDiaOverride.set(feature.drillDiameterOverride ?? null);
+    this.holeDrillDiaOverride.set(legacyDrillDia !== null ? null : feature.drillDiameterOverride ?? null);
     this.holeCboreDiaOverride.set(feature.counterboreDiameterOverride ?? null);
     this.holeCboreDepthOverride.set(feature.counterboreDepthOverride ?? null);
     this.holeCskDiaOverride.set(feature.countersinkDiameterOverride ?? null);
@@ -15565,23 +15619,21 @@ export class CadEditorComponent implements OnInit, OnDestroy {
       case 'delete-feature': return this.deleteFeature(action.featureId);
       case 'toggle-feature-visibility': return this.toggleFeatureVisibility(action.featureId);
       case 'toggle-feature-suppression': return this.toggleFeatureSuppression(action.featureId);
-      case 'rename-feature': return this.renameFeature(action.featureId);
+      case 'rename-feature': return this.renameFeature(action.featureId, action.name);
       case 'edit-sketch': return this.editSketch(action.sketchId);
       case 'delete-sketch': return this.requestDeleteSketch(action.sketchId);
-      case 'rename-sketch': return this.renameSketch(action.sketchId);
+      case 'rename-sketch': return this.renameSketch(action.sketchId, action.name);
       case 'change-sketch-host': return this._beginChangeSketchHost(action.sketchId);
     }
   }
 
-  private renameFeature(featureId: string) {
+  /** REQ 1106 — `name` comes from the tree's inline rename editor. */
+  private renameFeature(featureId: string, name: string) {
     const feature = this.featureTree().features.find(f => f.id === featureId);
     // Every kind except Origin carries `name` (REQ 624) — Origin has no
     // context menu, but guard anyway since this is reachable by id.
-    if (!feature || feature.type === 'origin') return;
-    const current = feature.name ?? '';
-    const next = window.prompt('Rename feature:', current);
-    if (next === null) return;  // user cancelled
-    const trimmed = next.trim();
+    if (!feature || feature.type === 'origin' || this.readonly()) return;
+    const trimmed = name.trim();
     this.featureTree.set(updateFeatureParam<Exclude<Feature, OriginFeature>>(this.featureTree(), featureId, {
       name: trimmed || undefined,  // clearing the name reverts to default label
     }));
@@ -15589,13 +15641,10 @@ export class CadEditorComponent implements OnInit, OnDestroy {
     this.save({ skipRegen: true });
   }
 
-  private renameSketch(sketchId: string) {
+  private renameSketch(sketchId: string, name: string) {
     const sketch = this.doc().sketches[sketchId];
-    if (!sketch) return;
-    const current = sketch.name ?? '';
-    const next = window.prompt('Rename sketch:', current);
-    if (next === null) return;
-    const trimmed = next.trim();
+    if (!sketch || this.readonly()) return;
+    const trimmed = name.trim();
     this.doc.set(setSketchName(this.doc(), sketchId, trimmed));
     // Renaming a sketch is metadata only — no geometry change, skip regen.
     this.save({ skipRegen: true });

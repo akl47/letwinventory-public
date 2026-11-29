@@ -1,4 +1,4 @@
-import { Component, input, output, signal, computed, ViewChild, ElementRef } from '@angular/core';
+import { Component, input, output, signal, computed, ViewChild, ElementRef, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -16,11 +16,11 @@ export type FeatureTreeAction =
   | { action: 'delete-feature'; featureId: string }
   | { action: 'toggle-feature-visibility'; featureId: string }
   | { action: 'toggle-feature-suppression'; featureId: string }
-  | { action: 'rename-feature'; featureId: string }
+  | { action: 'rename-feature'; featureId: string; name: string }
   | { action: 'edit-sketch'; sketchId: string }
   | { action: 'delete-sketch'; sketchId: string }
   | { action: 'toggle-sketch-visibility'; sketchId: string }
-  | { action: 'rename-sketch'; sketchId: string }
+  | { action: 'rename-sketch'; sketchId: string; name: string }
   | { action: 'change-sketch-host'; sketchId: string }
   | { action: 'copy-items'; featureId?: string; sketchId?: string }
   | { action: 'paste-items' }
@@ -169,7 +169,17 @@ export function folderNode(f: TreeFolder, memberCount: number, expanded: boolean
           </span>
           <span class="chevron-spacer" *ngIf="!n.expandable && n.kind !== 'rollback-bar'"></span>
           <mat-icon class="kind-icon" [ngClass]="n.iconClass">{{ n.iconName }}</mat-icon>
-          <span class="label">{{ n.label }}</span>
+          <!-- REQ 1106 — inline rename (F2 / context-menu Rename). -->
+          <input *ngIf="renamingKey() === n.key; else plainLabel"
+                 class="label rename-input" data-testid="tree-rename-input"
+                 [value]="renameDraft()"
+                 (input)="renameDraft.set($any($event.target).value)"
+                 (keydown)="onRenameKeydown($event)"
+                 (blur)="commitRename()"
+                 (mousedown)="$event.stopPropagation()"
+                 (click)="$event.stopPropagation()"
+                 (contextmenu)="$event.stopPropagation()" />
+          <ng-template #plainLabel><span class="label">{{ n.label }}</span></ng-template>
           <span class="dbg-id" *ngIf="debugVisible() && dbgId(n)">({{ dbgId(n) }})</span>
           <ng-container *ngIf="n.kind === 'feature' && n.feature && featureErrors().has(n.feature.id)">
             <mat-icon class="error-indicator"
@@ -298,7 +308,8 @@ export function folderNode(f: TreeFolder, memberCount: number, expanded: boolean
            class="menu-anchor"
            [style.left.px]="menuX()"
            [style.top.px]="menuY()"
-           [matMenuTriggerFor]="ctxMenu"></div>
+           [matMenuTriggerFor]="ctxMenu"
+           [matMenuTriggerRestoreFocus]="false"></div>
 
       <!-- Body context menu trigger — separate from the feature/sketch
            one so its menu can list body-specific actions. -->
@@ -405,7 +416,7 @@ export function folderNode(f: TreeFolder, memberCount: number, expanded: boolean
               </button>
               <button *ngIf="scope.count === 1"
                       mat-menu-item data-testid="ctx-rename-feature"
-                      (click)="emitAction({ action: 'rename-feature', featureId: n.feature.id })">
+                      (click)="menuTrigger?.closeMenu(); beginRename(n.key)">
                 <mat-icon>drive_file_rename_outline</mat-icon> Rename
               </button>
               <button *ngIf="scope.count === 1 && n.featureIndex !== undefined"
@@ -480,7 +491,7 @@ export function folderNode(f: TreeFolder, memberCount: number, expanded: boolean
               </button>
               <button *ngIf="scope.count === 1"
                       mat-menu-item data-testid="ctx-rename-sketch"
-                      (click)="emitAction({ action: 'rename-sketch', sketchId: n.sketchId })">
+                      (click)="menuTrigger?.closeMenu(); beginRename(n.key)">
                 <mat-icon>drive_file_rename_outline</mat-icon> Rename
               </button>
               <button *ngIf="scope.count === 1"
@@ -532,7 +543,7 @@ export function folderNode(f: TreeFolder, memberCount: number, expanded: boolean
             </ng-container>
             <ng-container *ngIf="n.kind === 'folder' && n.folderId">
               <button mat-menu-item data-testid="ctx-folder-rename" [disabled]="readonly()"
-                      (click)="folderAction.emit({ action: 'rename', folderId: n.folderId })">
+                      (click)="menuTrigger?.closeMenu(); beginRename(n.key)">
                 <mat-icon>drive_file_rename_outline</mat-icon> Rename folder
               </button>
               <button mat-menu-item data-testid="ctx-folder-delete" [disabled]="readonly()"
@@ -629,6 +640,7 @@ export function folderNode(f: TreeFolder, memberCount: number, expanded: boolean
     .kind-icon.datum-plane-yz { color: #e53935; }
     .kind-icon.datum-plane-xz { color: #43a047; }
     .label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rename-input { min-width: 0; font: inherit; color: inherit; background: var(--mat-sys-surface, #fff); border: 1px solid #42a5f5; border-radius: 2px; padding: 0 3px; outline: none; }
     .dbg-id { flex: 1 0 auto; margin-left: 4px; font-family: ui-monospace, monospace; font-size: 10px; opacity: 0.45; }
     .ctx-info { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 11px; opacity: 0.65; cursor: default; }
     .ctx-info mat-icon { font-size: 16px; width: 16px; height: 16px; }
@@ -799,7 +811,8 @@ export class CadFeatureTreePanelComponent {
     | { action: 'create'; keys: string[] }
     | { action: 'add'; folderId: string; keys: string[] }
     | { action: 'remove'; keys: string[] }
-    | { action: 'rename' | 'delete'; folderId: string }
+    | { action: 'rename'; folderId: string; name: string }
+    | { action: 'delete'; folderId: string }
   >();
   /** Body ids currently hidden — drawn faded with a closed-eye icon
    * and excluded from rendered geometry. */
@@ -896,7 +909,7 @@ export class CadFeatureTreePanelComponent {
   selectedBodyIds = signal<Set<string>>(new Set());
   private _bodyAnchor: string | null = null;
   collapsedGroups = signal<Set<string>>(new Set());
-  @ViewChild('menuTriggerEl', { read: MatMenuTrigger }) private menuTrigger?: MatMenuTrigger;
+  @ViewChild('menuTriggerEl', { read: MatMenuTrigger }) menuTrigger?: MatMenuTrigger;
   @ViewChild('blankMenuTriggerEl', { read: MatMenuTrigger }) private blankMenuTrigger?: MatMenuTrigger;
   /** REQ 1104 — right-click on the tree's empty area (part tree only). */
   onBlankContextMenu(ev: MouseEvent) {
@@ -2366,6 +2379,68 @@ export class CadFeatureTreePanelComponent {
   emitAction(action: FeatureTreeAction) {
     this.menuTrigger?.closeMenu();
     this.actionRequested.emit(action);
+  }
+
+  // ── REQ 1106 — inline rename ─────────────────────────────────────────
+  private host = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** Key of the row whose label is being edited, or null. */
+  renamingKey = signal<string | null>(null);
+  renameDraft = signal('');
+  private renameInitial = '';
+
+  /** Start renaming a feature row by feature id (F2 / viewer menu). */
+  beginRenameFeature(featureId: string): boolean {
+    const n = this.nodes().find(x => x.kind === 'feature' && x.feature?.id === featureId);
+    return n ? this.beginRename(n.key) : false;
+  }
+  /** Start renaming the (first) row of a sketch by sketch id. */
+  beginRenameSketch(sketchId: string): boolean {
+    const n = this.nodes().find(x => x.kind === 'sketch' && x.sketchId === sketchId);
+    return n ? this.beginRename(n.key) : false;
+  }
+  /** Swap a feature / sketch / folder row's label for a text input. */
+  beginRename(key: string): boolean {
+    if (this.readonly()) return false;
+    const n = this.nodes().find(x => x.key === key);
+    if (!n) return false;
+    let initial: string;
+    if (n.kind === 'feature' && n.feature && n.feature.type !== 'origin') {
+      initial = (n.feature as { name?: string }).name?.trim() || n.label;
+    } else if (n.kind === 'sketch' && n.sketchId) {
+      initial = this.doc()?.sketches[n.sketchId]?.name?.trim() || n.label;
+    } else if (n.kind === 'folder' && n.folderId) {
+      initial = this.folders().find(f => f.id === n.folderId)?.name ?? '';
+    } else {
+      return false;
+    }
+    this.renameInitial = initial;
+    this.renameDraft.set(initial);
+    this.renamingKey.set(key);
+    setTimeout(() => {
+      const el = this.host.nativeElement.querySelector<HTMLInputElement>('[data-testid="tree-rename-input"]');
+      el?.focus();
+      el?.select();
+    });
+    return true;
+  }
+  onRenameKeydown(ev: KeyboardEvent): void {
+    // Keep Enter/Escape/Delete from reaching the editor's document shortcuts.
+    ev.stopPropagation();
+    if (ev.key === 'Enter') { ev.preventDefault(); this.commitRename(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); this.cancelRename(); }
+  }
+  cancelRename(): void { this.renamingKey.set(null); }
+  commitRename(): void {
+    const key = this.renamingKey();
+    if (key === null) return;
+    this.renamingKey.set(null);  // first, so the blur from removing the input is a no-op
+    const name = this.renameDraft().trim();
+    if (name === this.renameInitial.trim()) return;
+    const n = this.nodes().find(x => x.key === key);
+    if (!n) return;
+    if (n.kind === 'feature' && n.feature) this.actionRequested.emit({ action: 'rename-feature', featureId: n.feature.id, name });
+    else if (n.kind === 'sketch' && n.sketchId) this.actionRequested.emit({ action: 'rename-sketch', sketchId: n.sketchId, name });
+    else if (n.kind === 'folder' && n.folderId) this.folderAction.emit({ action: 'rename', folderId: n.folderId, name });
   }
 
   /** Debug: the underlying feature/sketch/datum id for a row. */
