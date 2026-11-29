@@ -38,4 +38,4 @@ RUN npm install -g sequelize-cli
 
 # Exports
 EXPOSE 3000
-CMD [ "npm", "start" ]
+CMD [ "node", "index.js" ]
