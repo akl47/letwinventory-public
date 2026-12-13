@@ -292,6 +292,14 @@ gunzip backup_20240101.sql.gz
 docker exec -i letwinventory-postgres psql -U postgres letwinventory < backup_20240101.sql
 ```
 
+Backups from `scripts/backup-db.sh` are `pg_dump -Fc` `.dump` files. Restore those with `pg_restore`:
+
+```bash
+docker exec -i letwinventory-postgres pg_restore -U postgres -d letwinventory --clean --if-exists --no-owner --no-acl < letwinventory_YYYYMMDD_HHMMSS.dump
+```
+
+Uploaded files are stored on disk in `data/files/`, not in the database, so back up and restore that folder too.
+
 ## Monitoring
 
 ### Health Check Endpoint

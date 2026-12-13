@@ -16,8 +16,9 @@ A full-stack inventory management and project planning system built with Angular
 |-----------|------------|
 | Frontend | Angular 21, Angular Material |
 | Backend | Node.js, Express.js |
-| Database | PostgreSQL 13 |
+| Database | PostgreSQL 18 |
 | ORM | Sequelize |
+| CAD kernel | C++ on OpenCASCADE (OCCT) 8.0 |
 | Auth | Google OAuth 2.0, JWT |
 | Container | Docker, Docker Compose |
 
@@ -25,8 +26,7 @@ A full-stack inventory management and project planning system built with Angular
 
 - Docker v20.10.11+
 - Docker Compose v2.2.1+
-- Node.js 16+ (for local development)
-- npm 8+
+- Node.js 22+ and npm (for installing backend dependencies on the host)
 
 ## Quick Start
 
@@ -36,56 +36,99 @@ A full-stack inventory management and project planning system built with Angular
    cd letwinventory-public
    ```
 
-2. **Install dependencies**
+2. **Install backend dependencies**
    ```bash
-   cd frontend && npm install --legacy-peer-deps
-   cd ../backend && npm install
-   cd ..
+   cd backend && npm install && cd ..
    ```
+   The backend container mounts `backend/node_modules` from the host. The frontend
+   container installs its own dependencies.
 
 3. **Configure environment**
    ```bash
-   cp backend/config/config.json.example backend/config/config.json
-   cp .env.example .env
+   cp .env.example .env                          # ports used by docker-compose.yml
+   cp .env.development.example .env.development  # backend settings (DB, JWT, OAuth, ...)
    ```
+   The backend reads its database settings from `.env.development`
+   (`backend/config/config.js`). Set `DB_USERNAME=postgres`: the example's
+   `letwinventory_user` role does not exist in a fresh dev Postgres container.
 
 4. **Configure Google OAuth** (optional)
 
-   Edit `.env` and add your Google OAuth credentials:
+   Edit `.env.development` and add your Google OAuth credentials. The OAuth client
+   must allow the callback URL set in `GOOGLE_CALLBACK_URL` (localhost for dev).
    ```
    GOOGLE_CLIENT_ID=your-client-id
    GOOGLE_CLIENT_SECRET=your-client-secret
    ```
+   Without OAuth, see [Logging in without Google](#logging-in-without-google).
 
 5. **Start the services**
    ```bash
-   docker compose up
+   docker compose up -d
    ```
+   The first start builds the C++ CAD kernel, which takes a while.
 
 6. **Create the database**
-
-   Open pgAdmin at http://localhost:5050
-   - Email: `admin@admin.com`
-   - Password: `root`
-
-   Add a new server connection:
-   - Host: `letwinventory-postgres`
-   - Port: `5432`
-   - Username: `postgres`
-   - Password: `postgres`
-
-   Create a database named `letwinventory`
+   ```bash
+   docker exec letwinventory-postgres createdb -U postgres letwinventory
+   ```
+   To start from a production backup instead of an empty database, skip steps 6–7 and
+   follow [Local copy from a backup](#local-copy-from-a-backup).
 
 7. **Run migrations and seeders**
    ```bash
-   docker exec -it letwinventory-backend /bin/bash
-   sequelize db:migrate
-   sequelize db:seed:all
+   docker exec letwinventory-backend npx sequelize-cli db:migrate
+   docker exec letwinventory-backend npx sequelize-cli db:seed:all
    ```
 
 8. **Access the application**
 
    Open http://localhost:4200
+
+## Local copy from a backup
+
+Production backups are made by `scripts/backup-db.sh` as `pg_dump -Fc` files named
+`letwinventory_YYYYMMDD_HHMMSS.dump`. They are in Postgres's custom format, so restore
+them with `pg_restore` (not `psql`).
+
+Uploaded files (images, attachments) are **not** in the database backup. They are stored
+on disk in `data/files/` on the server, so copy that folder as well.
+
+1. Do Quick Start steps 1–3.
+2. Start Postgres and create an empty database:
+   ```bash
+   docker compose up -d letwinventory-postgres
+   docker exec letwinventory-postgres createdb -U postgres letwinventory
+   ```
+3. Restore the backup:
+   ```bash
+   docker exec -i letwinventory-postgres pg_restore -U postgres -d letwinventory \
+     --no-owner --no-acl < letwinventory_YYYYMMDD_HHMMSS.dump
+   ```
+4. Copy the server's `data/files/` into `./data/files/` (mounted at `/data/files` in the
+   backend container).
+5. Start everything and apply any migrations newer than the backup:
+   ```bash
+   docker compose up -d
+   docker exec letwinventory-backend npx sequelize-cli db:migrate
+   ```
+   Do **not** run the seeders on a restored database.
+
+To start over, drop and recreate the database:
+```bash
+docker compose stop letwinventory-backend
+docker exec letwinventory-postgres dropdb -U postgres letwinventory
+```
+
+### Logging in without Google
+
+Outside production, the backend has a test login that signs in as the user with the given
+email (creating it if missing). With a restored backup, use an existing user's email to get
+that user's account and permissions:
+```bash
+curl -s -X POST http://localhost:3000/api/auth/google/test-login \
+  -H 'Content-Type: application/json' -d '{"email": "you@example.com"}'
+```
 
 ## Services
 
@@ -93,8 +136,9 @@ A full-stack inventory management and project planning system built with Angular
 |---------|-----|-------------|
 | Frontend | http://localhost:4200 | Angular web application |
 | Backend API | http://localhost:3000 | Express.js REST API |
-| pgAdmin | http://localhost:5050 | Database management |
-| PostgreSQL | localhost:5433 | Database server |
+| pgAdmin | http://localhost:5050 | Database management (`admin@admin.com` / `root`) |
+| PostgreSQL | localhost:5433 | Database server (`postgres` / `postgres`) |
+| CAD kernel | internal only | Geometry server used by the backend |
 
 ## Project Structure
 
@@ -113,6 +157,9 @@ letwinventory-public/
 │       ├── services/     # HTTP services
 │       ├── guards/       # Route guards
 │       └── models/       # TypeScript interfaces
+├── cad-kernel-cpp/       # C++ CAD geometry server
+├── shared/               # Code shared by backend and frontend
+├── scripts/              # Backup, deploy, and data scripts
 ├── docs/                 # Documentation
 └── docker-compose.yml    # Container orchestration
 ```
@@ -128,9 +175,12 @@ letwinventory-public/
 
 ## Environment Variables
 
+`.env` only sets the ports used by `docker-compose.yml`. Everything else is in
+`.env.development` (or `.env.production`).
+
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `JWT_SECRET` | Secret key for JWT tokens | `Test Secret` |
+| `JWT_SECRET` | Secret key for JWT tokens | `Test Secret dev` |
 | `BACKEND_PORT` | Backend server port | `3000` |
 | `PGADMIN_PORT` | pgAdmin web interface port | `5050` |
 | `DB_HOST` | Database host | `letwinventory-postgres` |

@@ -689,6 +689,11 @@ docker compose -f docker-compose.prod.yml stop letwinventory-backend letwinvento
 # Restore
 gunzip < /opt/letwinventory/backups/db_backup_YYYYMMDD_HHMMSS.sql.gz | docker exec -i letwinventory-postgres psql -U letwinventory_user letwinventory
 
+# Or, for a .dump file from scripts/backup-db.sh (pg_dump -Fc):
+docker exec -i letwinventory-postgres pg_restore -U letwinventory_user -d letwinventory --clean --if-exists --no-owner --no-acl < letwinventory_YYYYMMDD_HHMMSS.dump
+
+# Uploaded files live on disk in data/files/ (not in the database); restore that folder too.
+
 # Restart
 docker compose -f docker-compose.prod.yml up -d
 ```
